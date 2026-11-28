@@ -1,4 +1,5 @@
 import {PutObjectCommand} from '@aws-sdk/client-s3';
+import type {Multipart} from '@fastify/multipart';
 import type {FastifyInstance} from 'fastify';
 import sum from 'lodash/sum';
 import prettyBytes from 'pretty-bytes';
@@ -125,20 +126,7 @@ async function recordController(fastify: FastifyInstance) {
       return;
     }
 
-    const parts = request.parts();
-
-    let zipFile: Buffer | null = null;
-    let datesTaken: string[] | null = null;
-
-    for await (const part of parts) {
-      if (part.type === 'file' && part.fieldname === 'images') {
-        zipFile = await part.toBuffer();
-      }
-      if (part.type === 'field' && part.fieldname === 'datesTaken') {
-        const value = part.value as string;
-        datesTaken = value.split('\n');
-      }
-    }
+    const {zipFile, datesTaken} = await readUpload(request.parts());
 
     if (zipFile === null) {
       reply.code(400).send({error: 'Missing images zip file'});
@@ -151,18 +139,34 @@ async function recordController(fastify: FastifyInstance) {
     }
 
     const {files} = await unzipper.Open.buffer(zipFile);
-
-    const photos: Array<Promise<MealPhoto>> = files.map(async (file, i) => {
-      const image = await file.buffer();
-      const dateTaken = datesTaken?.[i];
-
-      return {image, dateTaken};
-    });
+    const photos = files.map(
+      async (file, index): Promise<MealPhoto> => ({
+        image: await file.buffer(),
+        dateTaken: datesTaken[index],
+      }),
+    );
 
     recordDay(await Promise.all(photos));
 
     reply.code(200).send({success: true, photosToProcess: photos.length});
   });
+}
+
+async function readUpload(parts: AsyncIterable<Multipart>) {
+  let zipFile: Buffer | null = null;
+  let datesTaken: string[] | null = null;
+
+  for await (const part of parts) {
+    if (part.type === 'file' && part.fieldname === 'images') {
+      zipFile = await part.toBuffer();
+    }
+    if (part.type === 'field' && part.fieldname === 'datesTaken') {
+      const value = part.value as string;
+      datesTaken = value.split('\n');
+    }
+  }
+
+  return {zipFile, datesTaken};
 }
 
 export default recordController;
